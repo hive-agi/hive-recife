@@ -88,12 +88,16 @@
 
 (defn normalize
   "Normalize a raw recife `get-result` value into a ModelCheckResult. Total:
-   any value (incl. nil / a non-map) yields a {:status :details} map."
+   any value yields a {:status :details} map. TLC can include the states it
+   visited before an execution error. With an error diagnostic and no violation
+   those states are incomplete evidence, so the verdict is :skip."
   [raw]
   (if-not (map? raw)
     {:status :skip :details {:reason :no-result}}
-    (let [{:keys [trace trace-info distinct-states generated-states]} raw]
-      (case (recife-trace->status trace)
+    (let [{:keys [trace trace-info distinct-states generated-states]} raw
+          execution-error? (and (:error trace-info) (nil? (:violation trace-info)))
+          status (if execution-error? :skip (recife-trace->status trace))]
+      (case status
         :ok
         {:status  :ok
          :details (cond-> {}
@@ -109,8 +113,10 @@
 
         :skip
         {:status  :skip
-         :details {:reason  (if (= :error trace) :tlc-error :indeterminate)
-                   :message (when-not (map? trace-info) (some-> trace-info str))}}))))
+         :details (if execution-error?
+                    {:reason :tlc-error :trace-info trace-info}
+                    {:reason (if (= :error trace) :tlc-error :indeterminate)
+                     :message (when-not (map? trace-info) (some-> trace-info str))})}))))
 
 ;; ===========================================================================
 ;; Boundary (effectful) — run a model through an INJECTED effect fn (DIP seam)

@@ -100,6 +100,17 @@
     (is (= :skip (:status (core/normalize nil))))
     (is (result? (core/normalize nil)))))
 
+(deftest normalize-rejects-an-execution-error-with-a-partial-trace
+  (let [diagnostic {:error :general
+                    :error-messages ["TLC threw an unexpected exception."
+                                     "Don't know how to create ISeq from: java.lang.Boolean"]}
+        raw {:trace [[0 {:g/x 0}]] :trace-info diagnostic}
+        result (core/normalize raw)]
+    (is (result? result))
+    (is (= {:status :skip
+            :details {:reason :tlc-error :trace-info diagnostic}}
+           result))))
+
 ;; ---------------------------------------------------------------------------
 ;; check! — DIP: the effect fn is INJECTED; a skip is never a pass
 ;; ---------------------------------------------------------------------------

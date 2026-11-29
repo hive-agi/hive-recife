@@ -10,12 +10,12 @@
 (hst/deftrifecta-from-schema normalize core/normalize
   {:in  :hive.recife/raw-result
    :out :hive.recife/result
-   :rel (fn [raw out]
-          (and (contains? #{:ok :fail :skip} (:status out))
-               (map? (:details out))
-               (case (:status out)
-                 :ok   (= :ok (:trace raw))
-                 :fail (boolean (and (sequential? (:trace raw)) (seq (:trace raw))))
-                 :skip (not (and (sequential? (:trace raw)) (seq (:trace raw)))))))
+   :rel (fn [{:keys [trace trace-info]} out]
+          (let [status (cond
+                         (and (:error trace-info) (nil? (:violation trace-info))) :skip
+                         (= :ok trace) :ok
+                         (and (sequential? trace) (seq trace)) :fail
+                         :else :skip)]
+            (and (= status (:status out)) (map? (:details out)))))
    :mutation  true
    :num-tests 200})
