@@ -61,3 +61,62 @@
    :components  [handoff never-apply-stale]
    :safety      ["never-apply-stale"]
    :liveness    []})
+
+(r/defproc liveness-environment
+  {:procs #{:environment}
+   :local {:pc ::environment-step}}
+  {::environment-step
+   (fn [db]
+     (if (= :planned (::verdict db))
+       (update db ::file-hash #(if (zero? %) 1 0))
+       (r/done db)))})
+
+(defn- resynchronize [db]
+  (if (= :planned (::verdict db))
+    (assoc db ::plan-hash (::file-hash db))
+    (r/done db)))
+
+(defn- commit-current [db]
+  (cond
+    (not= :planned (::verdict db)) (r/done db)
+    (= (::plan-hash db) (::file-hash db))
+    (r/done (assoc db ::verdict :committed
+                     ::applied? true
+                     ::applied-hash (::file-hash db)))
+    :else db))
+
+(r/defproc ^:fair+ liveness-resynchronizer
+  {:procs #{:resynchronizer}
+   :local {:pc ::resync-step}}
+  {::resync-step resynchronize})
+
+(r/defproc unfair-resynchronizer
+  {:procs #{:resynchronizer}
+   :local {:pc ::unfair-resync-step}}
+  {::unfair-resync-step resynchronize})
+
+(r/defproc ^:fair+ liveness-committer
+  {:procs #{:liveness-committer}
+   :local {:pc ::commit-step}}
+  {::commit-step commit-current})
+
+(r/defproc unfair-committer
+  {:procs #{:liveness-committer}
+   :local {:pc ::unfair-commit-step}}
+  {::unfair-commit-step commit-current})
+
+(defn liveness-spec
+  "Eventual commit for a verdict that stays eligible for recovery.
+   Source files may drift and expiry is outside this model. Strong fairness
+   applies separately to snapshot recovery and committing a current snapshot."
+  ([] (liveness-spec {}))
+  ([{:keys [fair-recovery? fair-commit?]
+     :or {fair-recovery? true fair-commit? true}}]
+   {:name ::verdict-handoff-liveness
+    :init-state global
+    :components [liveness-environment
+                 (if fair-recovery? liveness-resynchronizer unfair-resynchronizer)
+                 (if fair-commit? liveness-committer unfair-committer)
+                 never-apply-stale eventually-committed]
+    :safety ["never-apply-stale"]
+    :liveness ["eventually-committed"]}))
