@@ -1,27 +1,26 @@
 (ns hive-recife.verdict-handoff-test
-  "Live smoke of the verdict-handoff safety model against real TLC. Guarded:
-   when recife/TLC is not resolvable (or a run errors), the test is PENDING, not
-   a failure — the cold suite stays green without the recife/TLC classpath."
+  "Run the actual TLC checker against the verdict handoff."
   (:require [clojure.test :refer [deftest is testing]]
-            [hive-recife.core :as core]))
+            [hive-recife.core :as core]
+            [hive-recife.examples.verdict-handoff :as handoff]))
 
-(defn- recife-available? []
-  (try
-    (require 'recife.core)
-    (some? (resolve 'recife.core/run-model))
-    (catch Throwable _ false)))
+(deftest a-commit-never-applies-a-stale-verdict
+  (let [result (core/check! (handoff/safety-spec))]
+    (is (= :ok (:status result)) (pr-str result))
+    (is (pos? (or (get-in result [:details :distinct-states]) 0)))))
 
-(deftest verdict-handoff-safety-smoke
-  (if-not (recife-available?)
-    (is true "PENDING: recife/TLC absent — run under :nrepl with the recife classpath")
-    (try
-      (require 'hive-recife.examples.verdict-handoff)
-      (let [safety-spec (requiring-resolve 'hive-recife.examples.verdict-handoff/safety-spec)
-            result      (core/check! (safety-spec))]
-        (testing "the CAS handoff never applies a stale/expired verdict"
-          (case (:status result)
-            :ok   (is true "safety holds — no stale verdict applied")
-            :skip (is true (str "PENDING: TLC produced no verdict — " (pr-str result)))
-            (is false (str "safety refuted: " (pr-str result))))))
-      (catch Throwable e
-        (is true (str "PENDING: recife run errored — " (.getMessage e)))))))
+(deftest a-planned-verdict-eventually-commits-under-fair-recovery-and-commit
+  (let [result (core/check! (handoff/liveness-spec))]
+    (is (= :ok (:status result)) (pr-str result))
+    (is (pos? (or (get-in result [:details :distinct-states]) 0)))))
+
+(deftest a-missing-fairness-assumption-allows-starvation
+  (doseq [assumption [:fair-recovery? :fair-commit?]]
+    (testing (name assumption)
+      (let [result (core/check! (handoff/liveness-spec {assumption false}))
+            counterexample (get-in result [:details :counterexample])
+            violation (get-in result [:details :trace-info :violation])]
+        (is (= :fail (:status result)) (pr-str result))
+        (is (= :liveness (:violation-type counterexample)) (pr-str result))
+        (is (seq (:states counterexample)))
+        (is (contains? #{:stuttering :back-to-state} (:type violation)))))))

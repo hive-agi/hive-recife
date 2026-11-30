@@ -92,8 +92,10 @@
              [:tuple :int GlobalState]]]]
    [:trace-info {:optional true}
     [:maybe [:or :string
-             [:map [:violation {:optional true}
-                    [:map [:type [:enum :stuttering :back-to-state]]]]]]]]
+             [:map
+              [:error {:optional true} [:any {:gen/schema :keyword}]]
+              [:violation {:optional true}
+               [:map [:type [:enum :stuttering :back-to-state :invariant :deadlock]]]]]]]]
    [:distinct-states  {:optional true} [:maybe :int]]
    [:generated-states {:optional true} [:maybe :int]]])
 
