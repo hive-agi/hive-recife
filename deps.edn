@@ -13,7 +13,7 @@
   ;; resolves it lazily (requiring-resolve) so hive-recife.core loads on any
   ;; classpath; the coord is here so the effectful boundary + the example spec
   ;; can run TLC.
-  pfeodrippe/recife {:mvn/version "0.22.0"}}
+  io.github.hive-agi/recife {:mvn/version "0.23.1"}}
 
  :aliases
  {:test
