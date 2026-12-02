@@ -50,22 +50,28 @@
 ;; ---------------------------------------------------------------------------
 
 (def TlcOpts
-  "The TLC run budget a caller may thread through to recife.core/run-model.
-   Closed: only these keys reach TLC, so a caller cannot smuggle recife's
-   process-control opts (:async, :run-local, :raw-output, :debug ...) past the
-   adapter. :isolated runs the spec under a fresh class loader, which is what
-   makes many specs per JVM safe (TLC caches modules across runs otherwise).
-   :tlc-args are extra literal TLC command-line arguments, appended last.
-
-   TLC formats numbers through the JVM default locale; on a non-English locale
-   run the JVM with -Duser.language=en -Duser.country=US so its output parses."
+  "The options accepted by recife.core/run-model and passed through by the adapter.
+   Closed to misspellings. :tlc-args are extra literal TLC command-line
+   arguments, appended last. :isolated runs the spec under a fresh class loader,
+   which makes many specs per JVM safe."
   [:map {:closed true}
-   [:workers     {:optional true} [:or [:int {:min 1 :max 64}] [:enum :auto]]]
-   [:depth       {:optional true} [:int {:min 1 :max 1000000}]]
-   [:seed        {:optional true} :int]
-   [:no-deadlock {:optional true} :boolean]
-   [:isolated    {:optional true} :boolean]
-   [:tlc-args    {:optional true} [:sequential {:gen/max 3} [:string {:min 1}]]]])
+   [:workers            {:optional true} [:or [:int {:min 1 :max 64}] [:enum :auto]]]
+   [:depth              {:optional true} [:int {:min 1 :max 1000000}]]
+   [:seed               {:optional true} :int]
+   [:fp                 {:optional true} :int]
+   [:no-deadlock        {:optional true} :boolean]
+   [:isolated           {:optional true} :boolean]
+   [:tlc-args           {:optional true} [:sequential {:gen/max 3} [:string {:min 1}]]]
+   [:raw-output         {:optional true} :boolean]
+   [:run-local          {:optional true} :boolean]
+   [:debug              {:optional true} :boolean]
+   [:complete-response? {:optional true} :boolean]
+   [:async              {:optional true} :boolean]
+   [:simulate           {:optional true} [:or :boolean [:map-of :keyword :any]]]
+   [:generate           {:optional true} [:map-of :keyword :any]]
+   [:continue           {:optional true} :boolean]
+   [:trace-example      {:optional true} :boolean]
+   [:dump-states        {:optional true} :boolean]])
 
 (def ModelSpec
   "Descriptor of a recife model: the init global-state, the opaque recife

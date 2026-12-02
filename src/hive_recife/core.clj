@@ -12,7 +12,8 @@
      :trace [[idx state] ...] -> {:status :fail  :details {:counterexample ...}}
      :trace :error / other    -> {:status :skip}   (indeterminate; never :ok)"
   (:require [malli.core :as m]
-            [hive-recife.schema :as schema]))
+            [hive-recife.schema :as schema]
+            [clojure.java.io :as io]))
 
 ;; SPDX-License-Identifier: MIT
 ;; Copyright (C) 2026 Pedro Gomes Branquinho (BuddhiLW) <pedrogbranquinho@gmail.com>
@@ -87,36 +88,39 @@
      :states         states}))
 
 (defn normalize
-  "Normalize a raw recife `get-result` value into a ModelCheckResult. Total:
-   any value yields a {:status :details} map. TLC can include the states it
-   visited before an execution error. With an error diagnostic and no violation
-   those states are incomplete evidence, so the verdict is :skip."
+  "Normalize a raw recife result into a ModelCheckResult. Errors and
+   indeterminate traces are :skip, never :ok. A generated :spec.tla location is
+   carried in :details under :spec-path."
   [raw]
-  (if-not (map? raw)
-    {:status :skip :details {:reason :no-result}}
-    (let [{:keys [trace trace-info distinct-states generated-states]} raw
-          execution-error? (and (:error trace-info) (nil? (:violation trace-info)))
-          status (if execution-error? :skip (recife-trace->status trace))]
-      (case status
-        :ok
-        {:status  :ok
-         :details (cond-> {}
-                    distinct-states  (assoc :distinct-states distinct-states)
-                    generated-states (assoc :generated-states generated-states))}
+  (let [result
+        (if-not (map? raw)
+          {:status :skip :details {:reason :no-result}}
+          (let [{:keys [trace trace-info distinct-states generated-states]} raw
+                execution-error? (and (:error trace-info) (nil? (:violation trace-info)))
+                status (if execution-error? :skip (recife-trace->status trace))]
+            (case status
+              :ok
+              {:status  :ok
+               :details (cond-> {}
+                          distinct-states  (assoc :distinct-states distinct-states)
+                          generated-states (assoc :generated-states generated-states))}
 
-        :fail
-        {:status  :fail
-         :details {:counterexample (build-counterexample raw)
-                   :trace-info     (if (map? trace-info)
-                                     trace-info
-                                     {:message (some-> trace-info str)})}}
+              :fail
+              {:status  :fail
+               :details {:counterexample (build-counterexample raw)
+                         :trace-info     (if (map? trace-info)
+                                           trace-info
+                                           {:message (some-> trace-info str)})}}
 
-        :skip
-        {:status  :skip
-         :details (if execution-error?
-                    {:reason :tlc-error :trace-info trace-info}
-                    {:reason (if (= :error trace) :tlc-error :indeterminate)
-                     :message (when-not (map? trace-info) (some-> trace-info str))})}))))
+              :skip
+              {:status  :skip
+               :details (if execution-error?
+                          {:reason :tlc-error :trace-info trace-info}
+                          {:reason (if (= :error trace) :tlc-error :indeterminate)
+                           :message (when-not (map? trace-info) (some-> trace-info str))})}))) ]
+    (cond-> result
+      (and (map? raw) (:spec-path raw))
+      (update :details assoc :spec-path (str (:spec-path raw))))))
 
 ;; ===========================================================================
 ;; Boundary (effectful) — run a model through an INJECTED effect fn (DIP seam)
@@ -135,15 +139,15 @@
        (catch Throwable _ nil)))
 
 (def tlc-opt-keys
-  "The TLC budget keys `tlc-opts` passes through to recife (schema/TlcOpts)."
-  [:workers :depth :seed :no-deadlock :isolated :tlc-args])
+  "Keys accepted by recife.core/run-model and passed through its options map."
+  [:workers :depth :seed :fp :no-deadlock :isolated :tlc-args
+   :raw-output :run-local :debug :complete-response? :async :simulate
+   :generate :continue :trace-example :dump-states])
 
 (defn tlc-opts
-  "Pure: the recife run-model opts map for `model-spec`. Keeps only the
-   whitelisted TLC budget keys of its :opts, drops nil values and an empty
-   :tlc-args, and normalizes :tlc-args to a vector of strings. A spec with no
-   :opts yields {}, which leaves recife's own defaults (workers :auto,
-   run-local, non-isolated) in force."
+  "Pure: the recife run-model opts map for `model-spec`. Keeps run-model's
+   supported options, drops nil values and an empty :tlc-args, and normalizes
+   :tlc-args to a vector of strings. A spec with no :opts yields {}."
   [model-spec]
   (let [opts (into {}
                    (remove (comp nil? val))
@@ -153,26 +157,39 @@
       (dissoc opts :tlc-args))))
 
 (defn default-runner
-  "Effect fn: run `model-spec` through recife, returning the raw result map, or
-   `recife-absent` when recife is unresolvable. In run-local mode (recife's
-   default) run-model returns the result MAP directly; only the async subprocess
-   path returns a derefable — deref that, else use the map as-is.
-   The spec's :opts (TLC budget, see `tlc-opts`) go to run-model as its third
-   argument; :isolated true is what makes many specs per JVM safe."
+  "Effect fn: run `model-spec` through recife, returning its raw result and the
+   absolute path to generated spec.tla, or `recife-absent` when recife is
+   unresolvable. `:opts` are passed directly to run-model as its third argument."
   [{:keys [init-state components] :as model-spec}]
   (if-let [run-model (resolve-run-model)]
-    (let [ret (run-model init-state (set components) (tlc-opts model-spec))]
-      (if (instance? clojure.lang.IDeref ret) (deref ret) ret))
+    (let [tmp-dir (io/file (System/getProperty "java.io.tmpdir"))
+          generated-spec-paths (fn []
+                                 (into #{}
+                                       (keep (fn [^java.io.File dir]
+                                               (let [spec (io/file dir "spec.tla")]
+                                                 (when (.isFile spec)
+                                                   (.getAbsolutePath spec)))))
+                                       (filter #(and (.isDirectory ^java.io.File %)
+                                                     (.startsWith (.getName ^java.io.File %) "eita"))
+                                               (or (seq (.listFiles tmp-dir)) []))))
+          before (generated-spec-paths)
+          ret (run-model init-state (set components) (tlc-opts model-spec))
+          result (if (instance? clojure.lang.IDeref ret) (deref ret) ret)
+          spec-path (or (:spec-path result)
+                        (first (remove before (generated-spec-paths))))]
+      (cond-> result spec-path (assoc :spec-path spec-path)))
     recife-absent))
 
 (defn check!
   "Model-check `model-spec`, returning a normalized ModelCheckResult. The effect
-   is INJECTED: `run-fn` maps a ModelSpec to a raw recife result (default:
-   `default-runner`). `recife-absent`, nil, or a non-map result all normalize to
-   {:status :skip} — a skip is NEVER a pass."
-  ([model-spec] (check! model-spec default-runner))
-  ([model-spec run-fn]
-   (let [raw (run-fn model-spec)]
+   is INJECTED: `run-fn` maps the model spec and run options to a raw recife
+   result (default: `default-runner`). Options default to the spec's :opts map.
+   `recife-absent`, nil, or a non-map result normalize to :skip, never a pass."
+  ([model-spec] (check! model-spec nil default-runner))
+  ([model-spec run-fn] (check! model-spec nil run-fn))
+  ([model-spec opts run-fn]
+   (let [model-spec (if (some? opts) (assoc model-spec :opts opts) model-spec)
+         raw (run-fn model-spec)]
      (if (= recife-absent raw)
        {:status :skip :details {:reason :recife-absent}}
        (normalize raw)))))
@@ -181,15 +198,20 @@
 ;; Contract spine — m/=> (schemas sourced from hive-recife.schema)
 ;; ===========================================================================
 
-(m/=> recife-trace->status [:=> [:cat :any] schema/statuses])
 (m/=> tlc-opts [:=> [:cat schema/ModelSpec] schema/TlcOpts])
 (m/=> classify-violation
       [:function
        [:=> [:cat [:maybe :map]] [:maybe schema/violation-types]]
        [:=> [:cat [:maybe :map] [:sequential :any]] [:maybe schema/violation-types]]])
-(m/=> build-counterexample [:=> [:cat :map] schema/CounterexampleTrace])
 (m/=> normalize [:=> [:cat :any] schema/ModelCheckResult])
+
 (m/=> check!
       [:function
        [:=> [:cat schema/ModelSpec] schema/ModelCheckResult]
-       [:=> [:cat schema/ModelSpec fn?] schema/ModelCheckResult]])
+       [:=> [:cat schema/ModelSpec fn?] schema/ModelCheckResult]
+       [:=> [:cat schema/ModelSpec schema/TlcOpts fn?]
+        schema/ModelCheckResult]])
+
+(m/=> recife-trace->status [:=> [:cat :any] schema/statuses])
+
+(m/=> build-counterexample [:=> [:cat :map] schema/CounterexampleTrace])
