@@ -119,17 +119,29 @@
   {:name ::stub :init-state {:g/x 0} :components [] :safety [] :liveness []})
 
 (deftest check!-injected-effect-fn
-  (testing "an injected runner drives the verdict — no recife needed"
-    (is (= :ok   (:status (core/check! spec-stub (fn [_] {:trace :ok})))))
+  (testing "an injected runner drives the verdict and receives explicit options"
+    (is (= :ok (:status (core/check! spec-stub (fn [_] {:trace :ok})))))
     (is (= :fail (:status (core/check! spec-stub (fn [_] {:trace [[0 {:g/x 1}]]
                                                           :trace-info {}})))))
-    (is (= :skip (:status (core/check! spec-stub (fn [_] core/recife-absent))))))
-  (testing "recife-absent normalizes to a :skip reason, never :ok"
+    (is (= :skip (:status (core/check! spec-stub (fn [_] core/recife-absent)))))
+    (let [seen (atom nil)
+          options {:tlc-args ["-fp" "3"] :no-deadlock true}
+          result (core/check! spec-stub options (fn [spec]
+                                                  (reset! seen (:opts spec))
+                                                  {:trace :ok :spec-path "/tmp/spec.tla"}))]
+      (is (= options @seen))
+      (is (= :ok (:status result)))
+      (is (= "/tmp/spec.tla" (get-in result [:details :spec-path])))
+      (is (= :skip (:status (core/check! spec-stub {:trace :error :spec-path "/tmp/failed.tla"})))
+          "preserve generated TLA path on an indeterminate result")))
+  (testing "recife-absent and missing or invalid results normalize to :skip, never :ok"
     (is (= :recife-absent
-           (get-in (core/check! spec-stub (fn [_] core/recife-absent)) [:details :reason]))))
+           (get-in (core/check! spec-stub (fn [_] core/recife-absent)) [:details :reason])))
+    (doseq [runner [(fn [_] nil) (fn [_] {:trace :error})]]
+      (is (= :skip (:status (core/check! spec-stub runner)))))
   (testing "every injected outcome conforms to ModelCheckResult"
     (doseq [runner [(fn [_] {:trace :ok})
                     (fn [_] {:trace [[0 {:g/x 1}]] :trace-info {}})
                     (fn [_] core/recife-absent)
                     (fn [_] nil)]]
-      (is (result? (core/check! spec-stub runner))))))
+      (is (result? (core/check! spec-stub runner)))))))

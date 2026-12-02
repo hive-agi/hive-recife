@@ -1,9 +1,6 @@
 (ns hive-recife.tlc-opts-test
-  "TLC opts passthrough: `tlc-opts` whitelists the TLC budget keys of a
-   ModelSpec's :opts, and `default-runner` hands them to recife's run-model as
-   its third argument. The `resolve-run-model` seam is private, so the pure
-   projection is the trifecta subject; the threading through default-runner
-   is not exercised here and rests on its one-line call site."
+  "Options projection and check! passthrough, including run controls supported
+   by recife.core/run-model."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.test.check.generators :as gen]
             [malli.core :as m]
@@ -21,8 +18,7 @@
   {:name ::spec :init-state {:g/x 0} :components [] :safety [] :liveness []})
 
 (defn- opts-shape-ok?
-  "Every projection conforms to TlcOpts, carries no key outside the whitelist,
-   and never carries an empty :tlc-args."
+  "The projected values conform to TlcOpts and omit empty :tlc-args."
   [out]
   (and (tlc-opts? out)
        (every? (set core/tlc-opt-keys) (keys out))
@@ -53,14 +49,14 @@
     ["keep-empty-args" (fn [spec] (assoc (:opts spec) :tlc-args []))]]})
 
 (deftest tlc-opts-projection
-  (testing "whitelist: keys outside TlcOpts never reach recife"
-    (is (= {:workers 2}
-           (core/tlc-opts {:opts {:workers 2 :async false :run-local false}}))))
+  (testing "all supported run-model keys are retained; unknown keys are excluded"
+    (is (= {:workers 2 :async false :run-local false :no-deadlock true}
+           (core/tlc-opts {:opts {:workers 2 :async false :run-local false
+                                  :no-deadlock true :not-a-run-model-option :x}}))))
   (testing "no :opts leaves recife's defaults in force"
     (is (= {} (core/tlc-opts base))))
   (testing "nil values and empty :tlc-args are dropped"
     (is (= {:seed 1} (core/tlc-opts {:opts {:seed 1 :depth nil :tlc-args []}}))))
-  (testing "a ModelSpec with :opts is still a valid ModelSpec"
-    (is (spec? (:isolated-seed cases)))
-    (is (not (spec? (assoc base :opts {:async true})))
-        "TlcOpts is closed: recife process-control opts are refused")))
+  (testing "a ModelSpec with run-model process options is valid"
+    (is (spec? (assoc base :opts {:async false :run-local true})))
+    (is (not (spec? (assoc base :opts {:not-a-run-model-option true}))))))
