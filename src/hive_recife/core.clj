@@ -362,7 +362,7 @@
       [:function
        [:=> [:cat schema/ModelSpec] schema/ModelCheckResult]
        [:=> [:cat schema/ModelSpec fn?] schema/ModelCheckResult]
-       [:=> [:cat schema/ModelSpec schema/TlcOpts fn?]
+       [:=> [:cat schema/ModelSpec [:maybe schema/TlcOpts] fn?]
         schema/ModelCheckResult]])
 
 (m/=> recife-trace->status [:=> [:cat :any] schema/statuses])
