@@ -1,0 +1,200 @@
+;; Raw recife `run-model` results, recorded 2026-12-03 from real TLC runs, one
+;; at a time, in a JVM started with `clojure -M:test` (-Xmx2g,
+;; -Duser.language=en; recife io.github.hive-agi/recife 0.23.1 run-local,
+;; tla-edn 0.33.0). Each value is what `hive-recife.core/default-runner`
+;; returned (recife's map plus the :spec-path default-runner adds),
+;; pretty-printed, nothing else changed except where noted:
+;;   :invariant (hive-recife.core/default-runner (hive-recife.fixture-models/invariant-spec)), recife 0.23.1 run-local, tla-edn 0.33.0
+;;   :action-property (hive-recife.core/default-runner (hive-recife.fixture-models/action-property-spec)), recife 0.23.1 run-local
+;;   :deadlock (hive-recife.core/default-runner (hive-recife.fixture-models/deadlock-spec)), recife 0.23.1 run-local
+;;   :liveness (hive-recife.core/default-runner (hive-recife.fixture-models/liveness-spec)), recife 0.23.1 run-local WITH src/recife/trace.clj of the fork's hive-release 203843f loaded over the jar's: the released 0.23.1 lacks fork commit 3c3f2b1 and throws 'Unknown tla identifier' while re-checking an rh/defproperty
+;;   :stuttering (hive-recife.core/default-runner (hive-recife.examples.verdict-handoff/liveness-spec {:fair-recovery? false})), recife 0.23.1 run-local; a stuttering trace: recife re-checks temporal properties only for back-to-state, so there is no :experimental key
+;;   :tlc-error (hive-recife.core/default-runner (hive-recife.fixture-models/tlc-error-spec)), recife 0.23.1 run-local; TLC fails with a NullPointerException before exploring. The JVM stack lines of :error-messages are cut after the first five.
+;;   :ok (hive-recife.core/default-runner (hive-recife.fixture-models/ok-spec)), recife 0.23.1 run-local
+;; :empty-trace is not a recording: no recife run produced an empty
+;; counterexample; it is the :ok run with :trace [] (the shape
+;; recife-trace->status must answer :skip :indeterminate).
+{:invariant
+ {:trace
+  [[0
+    {:hive-recife.fixture-models/x 0,
+     :recife.core/procs
+     {:counter {:pc :hive-recife.fixture-models/bump}}}]
+   [1
+    {:hive-recife.fixture-models/x 1,
+     :recife.core/procs
+     {:counter {:pc :hive-recife.fixture-models/bump}},
+     :recife/metadata
+     {:context
+      [:hive-recife.fixture-models/bump {:self :counter, :by 1}]}}]
+   [2
+    {:hive-recife.fixture-models/x 3,
+     :recife.core/procs
+     {:counter {:pc :hive-recife.fixture-models/bump}},
+     :recife/metadata
+     {:context
+      [:hive-recife.fixture-models/bump {:self :counter, :by 2}]}}]],
+  :trace-info
+  {:violation
+   {:type :invariant,
+    :name :hive-recife.fixture-models/x-below-three}},
+  :distinct-states 4,
+  :generated-states 5,
+  :seed -6908531459009250109,
+  :fp 32,
+  :spec-path "/tmp/eita12870032331279240230/spec.tla"},
+ :action-property
+ {:trace
+  [[0
+    {:hive-recife.fixture-models/x 0,
+     :recife.core/procs
+     {:wobbler {:pc :hive-recife.fixture-models/wobble}}}]
+   [1
+    {:hive-recife.fixture-models/x 1,
+     :recife.core/procs
+     {:wobbler {:pc :hive-recife.fixture-models/wobble}},
+     :recife/metadata
+     {:context
+      [:hive-recife.fixture-models/wobble
+       {:self :wobbler, :delta 1}]}}]
+   [2
+    {:hive-recife.fixture-models/x 0,
+     :recife.core/procs
+     {:wobbler {:pc :hive-recife.fixture-models/wobble}},
+     :recife/metadata
+     {:context
+      [:hive-recife.fixture-models/wobble
+       {:self :wobbler, :delta -1}]}}]],
+  :trace-info
+  {:violation
+   {:type :action-property,
+    :name :hive-recife.fixture-models/x-never-decreases}},
+  :distinct-states 3,
+  :generated-states 5,
+  :seed -323316566589129086,
+  :fp 89,
+  :spec-path "/tmp/eita15140844668250801677/spec.tla"},
+ :deadlock
+ {:trace
+  [[0
+    {:hive-recife.fixture-models/x 0,
+     :recife.core/procs
+     {:stopper {:pc :hive-recife.fixture-models/advance}}}]
+   [1
+    {:hive-recife.fixture-models/x 1,
+     :recife.core/procs
+     {:stopper {:pc :hive-recife.fixture-models/advance}},
+     :recife/metadata
+     {:context
+      [:hive-recife.fixture-models/advance {:self :stopper}]}}]
+   [2
+    {:hive-recife.fixture-models/x 2,
+     :recife.core/procs
+     {:stopper {:pc :hive-recife.fixture-models/advance}},
+     :recife/metadata
+     {:context
+      [:hive-recife.fixture-models/advance {:self :stopper}]}}]],
+  :trace-info {:violation {:type :deadlock}},
+  :distinct-states 3,
+  :generated-states 3,
+  :seed 1809904120397419629,
+  :fp 93,
+  :spec-path "/tmp/eita17023214246140913230/spec.tla"},
+ :liveness
+ {:trace
+  [[0
+    {:hive-recife.fixture-models/x 0,
+     :recife.core/procs
+     {:toggler {:pc :hive-recife.fixture-models/toggle}}}]
+   [1
+    {:hive-recife.fixture-models/x 1,
+     :recife.core/procs
+     {:toggler {:pc :hive-recife.fixture-models/toggle}},
+     :recife/metadata
+     {:context [:hive-recife.fixture-models/toggle {:self :toggler}]}}]
+   [2
+    {:hive-recife.fixture-models/x 2,
+     :recife.core/procs
+     {:toggler {:pc :hive-recife.fixture-models/toggle}},
+     :recife/metadata
+     {:context
+      [:hive-recife.fixture-models/toggle {:self :toggler}]}}]],
+  :trace-info {:violation {:type :back-to-state, :state-number 1}},
+  :distinct-states 3,
+  :generated-states 4,
+  :seed 4146726701636215168,
+  :fp 36,
+  :experimental
+  {:violated-temporal-properties
+   {:hive-recife.fixture-models/eventually-three {:violated? true},
+    :hive-recife.fixture-models/eventually-two {:violated? false}}},
+  :spec-path "/tmp/eita2926644152726202775/spec.tla"},
+ :stuttering
+ {:trace
+  [[0
+    {:recife.core/procs
+     {:environment
+      {:pc :hive-recife.examples.verdict-handoff/environment-step},
+      :resynchronizer
+      {:pc :hive-recife.examples.verdict-handoff/unfair-resync-step},
+      :liveness-committer
+      {:pc :hive-recife.examples.verdict-handoff/commit-step}},
+     :hive-recife.examples.verdict-handoff/plan-hash 0,
+     :hive-recife.examples.verdict-handoff/file-hash 0,
+     :hive-recife.examples.verdict-handoff/verdict :planned,
+     :hive-recife.examples.verdict-handoff/applied? false,
+     :hive-recife.examples.verdict-handoff/applied-hash 0}]
+   [1
+    {:recife.core/procs
+     {:environment
+      {:pc :hive-recife.examples.verdict-handoff/environment-step},
+      :resynchronizer
+      {:pc :hive-recife.examples.verdict-handoff/unfair-resync-step},
+      :liveness-committer
+      {:pc :hive-recife.examples.verdict-handoff/commit-step}},
+     :hive-recife.examples.verdict-handoff/plan-hash 0,
+     :hive-recife.examples.verdict-handoff/file-hash 1,
+     :hive-recife.examples.verdict-handoff/verdict :planned,
+     :hive-recife.examples.verdict-handoff/applied? false,
+     :hive-recife.examples.verdict-handoff/applied-hash 0,
+     :recife/metadata
+     {:context
+      [:hive-recife.examples.verdict-handoff/environment-step
+       {:self :environment}]}}]],
+  :trace-info {:violation {:type :stuttering, :state-number 2}},
+  :distinct-states 12,
+  :generated-states 19,
+  :seed 3599105463434078593,
+  :fp 84,
+  :spec-path "/tmp/eita12183432356750216096/spec.tla"},
+ :tlc-error
+ {:trace :error,
+  :trace-info
+  {:error :general,
+   :error-messages
+   ["TLC threw an unexpected exception."
+    "This was probably caused by an error in the spec or model."
+    "See the User Output or TLC Console for clues to what happened."
+    "The exception was a java.lang.NullPointerException"
+    "java.lang.NullPointerException"]},
+  :distinct-states nil,
+  :generated-states nil,
+  :seed 8016126706746826358,
+  :fp 121,
+  :spec-path "/tmp/eita11487300010661850293/spec.tla"},
+ :ok
+ {:trace :ok,
+  :trace-info nil,
+  :distinct-states 8,
+  :generated-states 15,
+  :seed 6212389379082512381,
+  :fp 15,
+  :spec-path "/tmp/eita1468401256582793413/spec.tla"},
+ :empty-trace
+ {:trace [],
+  :trace-info nil,
+  :distinct-states 8,
+  :generated-states 15,
+  :seed 6212389379082512381,
+  :fp 15,
+  :spec-path "/tmp/eita1468401256582793413/spec.tla"}}
