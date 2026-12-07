@@ -60,6 +60,7 @@
   [(rule #(= :back-to-state (get-in % [:violation :type])) :liveness)
    (rule #(= :stuttering    (get-in % [:violation :type])) :liveness)
    (rule #(= :deadlock      (get-in % [:violation :type])) :deadlock)
+   (rule #(= :action-property (get-in % [:violation :type])) :action-property)
    (rule #(= :invariant     (get-in % [:violation :type])) :safety)
    (rule (constantly true) :safety)])
 
@@ -77,50 +78,202 @@
 ;; Pipeline (pure) — raw recife result -> ModelCheckResult
 ;; ===========================================================================
 
+;; ---------------------------------------------------------------------------
+;; Steps: recife's per-state :recife/metadata lifted into a move list
+;; ---------------------------------------------------------------------------
+
+(defn context->step
+  "A Step from one recife :context [step-id (merge {:self self} extra-args)]
+   (written by recife.core/process-operator* on every successor state)."
+  [[action args]]
+  {:action  action
+   :process (:self args)
+   :args    (dissoc args :self)})
+
+(defn- context?
+  "True iff `context` has the shape process-operator* writes."
+  [context]
+  (and (vector? context)
+       (= 2 (count context))
+       (keyword? (first context))
+       (map? (second context))
+       (contains? (second context) :self)))
+
+(defn- state-step
+  "The Step that produced `state`: its :context lifted, and any other
+   :recife/metadata entries kept under :metadata."
+  [state]
+  (let [metadata (:recife/metadata state)
+        extra    (dissoc metadata :context)]
+    (cond-> (context->step (:context metadata))
+      (seq extra) (assoc :metadata extra))))
+
+(defn liftable?
+  "True iff the states can be split into metadata-free states plus one Step
+   per transition with nothing lost: the initial state carries no
+   :recife/metadata and every successor carries a well-formed :context."
+  [states]
+  (and (seq states)
+       (not (contains? (first states) :recife/metadata))
+       (every? #(context? (get-in % [:recife/metadata :context])) (rest states))))
+
+(defn lift-steps
+  "Split recife's states into {:states s :steps t}: s are the states with
+   :recife/metadata removed, t holds one Step per transition, so (count t) =
+   (dec (count s)). States that are not `liftable?` come back unchanged with
+   no :steps (never a partial or guessed step list)."
+  [states]
+  (if (liftable? states)
+    {:states (mapv #(dissoc % :recife/metadata) states)
+     :steps  (mapv state-step (rest states))}
+    {:states (vec states)}))
+
+(defn- step->metadata
+  "The :recife/metadata recife wrote for the state a Step produced."
+  [{:keys [action process args metadata]}]
+  (assoc metadata :context [action (assoc args :self process)]))
+
+(defn trace-pairs
+  "The inverse of `lift-steps`: recife's [[idx state] ...] trace rebuilt from a
+   CounterexampleTrace (successor states get their :recife/metadata back from
+   :steps). A trace with no :steps is returned with its states as they are."
+  [{:keys [states steps]}]
+  (let [restore  (fn [state step]
+                   (assoc state :recife/metadata (step->metadata step)))
+        restored (if steps
+                   (into [(first states)] (map restore (rest states) steps))
+                   (vec states))]
+    (vec (map-indexed vector restored))))
+
+;; ---------------------------------------------------------------------------
+;; What failed: property names and the loop of a lasso
+;; ---------------------------------------------------------------------------
+
+(def ^:private named-violation-types
+  "Violation types whose recife :violation :name names the refuted property."
+  #{:safety :action-property})
+
+(defn violated-property
+  "The refuted invariant or action property: recife's trace-info :violation
+   :name when the violation type names one and the name is a qualified
+   keyword; nil otherwise (deadlock, liveness, missing name)."
+  [trace-info violation-type]
+  (let [property (get-in trace-info [:violation :name])]
+    (when (and (named-violation-types violation-type) (qualified-keyword? property))
+      property)))
+
+(defn violated-temporal-properties
+  "The set of temporal property names recife's EXPERIMENTAL re-check marks
+   violated ([:experimental :violated-temporal-properties], a map name ->
+   {:violated? bool}), or nil when recife did not re-check (it only does for a
+   back-to-state lasso in run-local mode)."
+  [raw]
+  (let [checked (get-in raw [:experimental :violated-temporal-properties])]
+    (when (map? checked)
+      (into #{}
+            (comp (filter (comp true? :violated? val))
+                  (map key)
+                  (filter qualified-keyword?))
+            checked))))
+
+(defn loop-to
+  "The 0-based index into a trace of `length` states that a liveness
+   counterexample loops back to: recife's back-to-state :state-number (already
+   0-based: recife decrements TLC's 1-based number), or the last state for a
+   stuttering trace. nil when there is no loop or the index is out of range."
+  [trace-info length]
+  (let [{:keys [type state-number]} (:violation trace-info)
+        index (case type
+                :back-to-state state-number
+                :stuttering    (dec length)
+                nil)]
+    (when (and (int? index) (< -1 index length))
+      index)))
+
 (defn build-counterexample
   "Build a CounterexampleTrace from a recife result whose :trace is a
    counterexample vector of [idx state] pairs (index dropped, as
-   recife.helpers/get-trace does)."
+   recife.helpers/get-trace does): classified, with the violated property (or
+   temporal properties), one Step per transition and, for a lasso, :loop-to.
+   Everything comes from the model and recife's verdict, nothing from the run
+   (no time, run id or path)."
+  [{:keys [trace trace-info] :as raw}]
+  (let [info           (if (map? trace-info) trace-info {})
+        violation-type (classify-violation info)
+        {:keys [states steps]} (lift-steps (mapv second trace))
+        length         (max 1 (count states))
+        property       (violated-property info violation-type)
+        properties     (when (= :liveness violation-type)
+                         (violated-temporal-properties raw))
+        loop-index     (when (= :liveness violation-type)
+                         (loop-to info length))]
+    (cond-> {:violation-type violation-type
+             :length         length
+             :states         states}
+      property         (assoc :property property)
+      properties       (assoc :properties properties)
+      steps            (assoc :steps steps)
+      loop-index       (assoc :loop-to loop-index))))
+
+;; ---------------------------------------------------------------------------
+;; normalize: one details builder per status
+;; ---------------------------------------------------------------------------
+
+(defn- execution-error?
+  "True iff recife reports a TLC error with no property violation (also when
+   it returned a partial trace)."
+  [trace-info]
+  (and (map? trace-info) (:error trace-info) (nil? (:violation trace-info))))
+
+(defn- raw-status
+  "The status of a raw recife map: a TLC execution error is :skip, else the
+   :trace discriminator decides."
   [{:keys [trace trace-info]}]
-  (let [states (mapv second trace)]
-    {:violation-type (classify-violation (if (map? trace-info) trace-info {}))
-     :length         (max 1 (count states))
-     :states         states}))
+  (if (execution-error? trace-info) :skip (recife-trace->status trace)))
+
+(defn- trace-info-details
+  "recife's trace-info as a map: kept verbatim, or {:message s} for a string."
+  [trace-info]
+  (if (map? trace-info) trace-info {:message (some-> trace-info str)}))
+
+(defmulti ^:private status-details
+  "The :details of a raw recife map for its status."
+  (fn [status _raw] status))
+
+(defmethod status-details :ok [_ _] {})
+
+(defmethod status-details :fail
+  [_ raw]
+  {:counterexample (build-counterexample raw)
+   :trace-info     (trace-info-details (:trace-info raw))})
+
+(defmethod status-details :skip
+  [_ {:keys [trace trace-info]}]
+  (if (execution-error? trace-info)
+    {:reason :tlc-error :trace-info trace-info}
+    {:reason  (if (= :error trace) :tlc-error :indeterminate)
+     :message (when-not (map? trace-info) (some-> trace-info str))}))
+
+(defn- run-facts
+  "What recife reports about the run itself on every status: the TLC state
+   counts (when they are numbers) and the generated spec path."
+  [{:keys [distinct-states generated-states spec-path]}]
+  (cond-> {}
+    (nat-int? distinct-states)  (assoc :distinct-states distinct-states)
+    (nat-int? generated-states) (assoc :generated-states generated-states)
+    spec-path                   (assoc :spec-path (str spec-path))))
 
 (defn normalize
   "Normalize a raw recife result into a ModelCheckResult. Errors and
-   indeterminate traces are :skip, never :ok. A generated :spec.tla location is
-   carried in :details under :spec-path."
+   indeterminate traces are :skip, never :ok. The TLC state counts and the
+   generated spec.tla location (:spec-path) are carried in :details on every
+   status when recife reports them."
   [raw]
-  (let [result
-        (if-not (map? raw)
-          {:status :skip :details {:reason :no-result}}
-          (let [{:keys [trace trace-info distinct-states generated-states]} raw
-                execution-error? (and (:error trace-info) (nil? (:violation trace-info)))
-                status (if execution-error? :skip (recife-trace->status trace))]
-            (case status
-              :ok
-              {:status  :ok
-               :details (cond-> {}
-                          distinct-states  (assoc :distinct-states distinct-states)
-                          generated-states (assoc :generated-states generated-states))}
-
-              :fail
-              {:status  :fail
-               :details {:counterexample (build-counterexample raw)
-                         :trace-info     (if (map? trace-info)
-                                           trace-info
-                                           {:message (some-> trace-info str)})}}
-
-              :skip
-              {:status  :skip
-               :details (if execution-error?
-                          {:reason :tlc-error :trace-info trace-info}
-                          {:reason (if (= :error trace) :tlc-error :indeterminate)
-                           :message (when-not (map? trace-info) (some-> trace-info str))})}))) ]
-    (cond-> result
-      (and (map? raw) (:spec-path raw))
-      (update :details assoc :spec-path (str (:spec-path raw))))))
+  (if-not (map? raw)
+    {:status :skip :details {:reason :no-result}}
+    (let [status (raw-status raw)]
+      {:status  status
+       :details (merge (status-details status raw) (run-facts raw))})))
 
 ;; ===========================================================================
 ;; Boundary (effectful) — run a model through an INJECTED effect fn (DIP seam)
@@ -209,9 +362,24 @@
       [:function
        [:=> [:cat schema/ModelSpec] schema/ModelCheckResult]
        [:=> [:cat schema/ModelSpec fn?] schema/ModelCheckResult]
-       [:=> [:cat schema/ModelSpec schema/TlcOpts fn?]
+       [:=> [:cat schema/ModelSpec [:maybe schema/TlcOpts] fn?]
         schema/ModelCheckResult]])
 
 (m/=> recife-trace->status [:=> [:cat :any] schema/statuses])
 
 (m/=> build-counterexample [:=> [:cat :map] schema/CounterexampleTrace])
+
+(m/=> context->step [:=> [:cat [:tuple :keyword :map]] schema/Step])
+(m/=> liftable? [:=> [:cat [:sequential :map]] :boolean])
+(m/=> lift-steps
+      [:=> [:cat [:sequential :map]]
+       [:map [:states [:vector :map]] [:steps {:optional true} [:vector schema/Step]]]])
+(m/=> trace-pairs
+      [:=> [:cat [:map [:states [:sequential :map]]
+                  [:steps {:optional true} [:sequential schema/Step]]]]
+       [:vector [:tuple :int :map]]])
+(m/=> violated-property
+      [:=> [:cat :map schema/violation-types] [:maybe :qualified-keyword]])
+(m/=> violated-temporal-properties
+      [:=> [:cat :map] [:maybe [:set :qualified-keyword]]])
+(m/=> loop-to [:=> [:cat :map [:int {:min 1}]] [:maybe [:int {:min 0}]]])
