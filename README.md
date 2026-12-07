@@ -19,7 +19,7 @@ recife lets you write a TLA⁺ specification in Clojure and check it with TLC. `
 ```
 
 - `:ok` — no property was violated.
-- `:fail` — a counterexample exists; `:details :counterexample` carries the classified violation (`:safety` / `:liveness`), its length, and the state sequence.
+- `:fail` — a counterexample exists; `:details :counterexample` carries the classified violation, the violated property, the state sequence and the moves that fired (see [Result shape](#result-shape)).
 - `:skip` — the check was **indeterminate**: recife/TLC is not on the classpath, there was no spec, or TLC errored. A `:skip` is **never** conflated with `:ok` — absence of evidence is not a pass.
 
 ## Why
@@ -56,6 +56,50 @@ The effect is **injected**: `check!` takes an optional `run-fn` (a function from
 ;; => {:status :fail :details {:counterexample {:violation-type :safety …}}}
 ```
 
+### Result shape
+
+`ModelCheckResult` is `{:status s :details d}`; the schema of `:details` is chosen by the status (`hive-recife.schema`):
+
+| status | `:details` |
+|---|---|
+| `:ok` | `:distinct-states`, `:generated-states`, `:spec-path` (each when recife reports it) |
+| `:fail` | `:counterexample` (a `CounterexampleTrace`), `:trace-info` (recife's raw verdict, for diagnosis), plus the counts and `:spec-path` |
+| `:skip` | `:reason` (`:recife-absent` `:no-result` `:tlc-error` `:indeterminate`), `:message` or `:trace-info` when recife gave one, plus the counts and `:spec-path` when reported |
+
+A `CounterexampleTrace` says what failed and how it was reached:
+
+| key | when | meaning |
+|---|---|---|
+| `:violation-type` | always | `:safety` (invariant), `:action-property` (step property, `rh/defaction-property`), `:liveness`, `:deadlock` |
+| `:length` | always | number of states, at least 1 |
+| `:states` | always | the global states in order, with `:recife/metadata` removed, so they compare `=` with the model's own states |
+| `:property` | `:safety`, `:action-property` | the violated invariant or action property: the recife component keyword (`<ns>/<def name>`) |
+| `:properties` | `:liveness`, back-to-state lasso | the temporal properties recife's re-check marks violated. recife calls this re-check **experimental**: TLC does not name a liveness property, recife re-evaluates the trace in Clojure |
+| `:steps` | whenever the trace can be lifted | one `{:action step-id :process self :args {...}}` per transition: `(count steps) = (dec (count states))`. For a lasso the closing transition back to `:loop-to` is not a step |
+| `:loop-to` | `:liveness` | index of the state the behaviour returns to forever (the last state for a stuttering trace) |
+
+Everything under `:property`, `:properties`, `:steps`, `:loop-to` and `:states` comes from the model: the same model checked twice gives `=` values there (the seed, fp and `:spec-path` differ and stay out). `hive-recife.core/trace-pairs` rebuilds recife's raw `[[idx state] ...]` trace from `:states` and `:steps`.
+
+A failed check (a counter bumped by 1 or 2, with invariants `x-non-negative`, which holds, and `x-below-three`, which does not):
+
+```clojure
+{:status :fail
+ :details
+ {:counterexample
+  {:violation-type :safety
+   :length 3
+   :states [{:my.model/x 0 :recife.core/procs {:counter {:pc :my.model/bump}}}
+            {:my.model/x 1 :recife.core/procs {:counter {:pc :my.model/bump}}}
+            {:my.model/x 3 :recife.core/procs {:counter {:pc :my.model/bump}}}]
+   :property :my.model/x-below-three
+   :steps [{:action :my.model/bump :process :counter :args {:by 1}}
+           {:action :my.model/bump :process :counter :args {:by 2}}]}
+  :trace-info {:violation {:type :invariant :name :my.model/x-below-three}}
+  :distinct-states 4
+  :generated-states 5
+  :spec-path "/tmp/eita12870032331279240230/spec.tla"}}
+```
+
 ### Violation classification
 
 Counterexamples are classified by an ordered, open rule chain (first match wins), so new cases are added as rules rather than edits:
@@ -63,6 +107,8 @@ Counterexamples are classified by an ordered, open rule chain (first match wins)
 | recife `:trace-info` marker | classified as |
 |---|---|
 | `:back-to-state`, `:stuttering` | `:liveness` |
+| `:deadlock` | `:deadlock` |
+| `:action-property` | `:action-property` |
 | `:invariant` (or a bare finite counterexample) | `:safety` |
 
 ## Example

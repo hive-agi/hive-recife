@@ -29,12 +29,22 @@
 (def violation-types
   "What a counterexample refutes.
 
-   :safety and :liveness are the two TLC property classes. :deadlock is a third
-   member on purpose: TLC raises it for a state with no enabled action, which at
-   the TLA+ level IS a safety property — but folding it into :safety tells a
-   caller that a property THEY wrote was refuted, and none was. A spec whose
-   goal is to terminate reaches its goal and is reported as violating it."
-  [:enum :safety :liveness :deadlock])
+   :safety is a refuted invariant (a property of one state). :action-property
+   is a refuted step property (`rh/defaction-property`, a property of a pair of
+   consecutive states, TLC's [][P]_vars). :liveness is a refuted temporal
+   property (a lasso or a stuttering tail). :deadlock is its own member on
+   purpose: TLC raises it for a state with no enabled action, which at the TLA+
+   level IS a safety property, but folding it into :safety tells a caller that
+   a property THEY wrote was refuted, and none was. A spec whose goal is to
+   terminate reaches its goal and is reported as violating it."
+  [:enum :safety :action-property :liveness :deadlock])
+
+(def skip-reasons
+  "Why a check is :skip (indeterminate, never a pass): :recife-absent (recife
+   not resolvable), :no-result (the runner answered a non-map), :tlc-error (TLC
+   reported an error, also with a partial trace), :indeterminate (neither a
+   counterexample nor a clean verdict: nil or empty trace)."
+  [:enum :recife-absent :no-result :tlc-error :indeterminate])
 
 ;; A generatable surrogate for opaque global-state values. A recife global-state
 ;; value is any EDN; a bare :any in a generatable slot is the genbomb — the
@@ -101,24 +111,128 @@
              [:map
               [:error {:optional true} [:any {:gen/schema :keyword}]]
               [:violation {:optional true}
-               [:map [:type [:enum :stuttering :back-to-state :invariant :deadlock]]]]]]]]
-   [:distinct-states  {:optional true} [:maybe :int]]
-   [:generated-states {:optional true} [:maybe :int]]])
+               [:map
+                [:type [:enum :stuttering :back-to-state :invariant
+                        :action-property :deadlock]]
+                [:name {:optional true} [:any {:gen/schema :qualified-keyword}]]
+                [:state-number {:optional true} [:int {:min 0 :max 5}]]]]]]]]
+   [:experimental {:optional true}
+    [:map
+     [:violated-temporal-properties {:optional true}
+      [:map-of {:gen/max 2} :qualified-keyword [:map [:violated? :boolean]]]]]]
+   [:distinct-states  {:optional true} [:maybe [:int {:min 0}]]]
+   [:generated-states {:optional true} [:maybe [:int {:min 0}]]]])
+
+(def Step
+  "One transition of a counterexample: the move that produced the NEXT state.
+
+   Lifted from that state's `:recife/metadata :context`, which recife's
+   `process-operator*` writes as [step-id (merge {:self self} extra-args)] on
+   every successor (never on an initial state).
+     :action    the recife step id (the defproc steps key, e.g. :my.ns/bump)
+     :process   `self`, the process instance that fired it (a :procs member)
+     :args      the nondeterministic step arguments TLC chose (the keys of a
+                [::step {:arg #{..}}] steps key), {} when the step has none
+     :metadata  anything else a step wrote under :recife/metadata besides
+                :context; present only when non-empty, so :states plus :steps
+                rebuild recife's trace exactly.
+   Every value comes from the model, never from the run: the same model checked
+   twice yields `=` steps."
+  [:map {:closed true}
+   [:action :keyword]
+   [:process [:any {:gen/schema :keyword}]]
+   [:args [:map-of {:gen/max 2} :keyword [:any scalar]]]
+   [:metadata {:optional true} [:map-of {:gen/max 2} :keyword [:any scalar]]]])
 
 (def CounterexampleTrace
-  "A normalized violation trace: the classified violation kind, the trace length
-   (>= 1 — a counterexample always has an initial state), and the sequence of
-   global-state maps (the recife [idx state] pairs with the index dropped)."
+  "A normalized violation trace.
+
+   Always:
+     :violation-type  what was refuted (see `violation-types`)
+     :length          (count :states), >= 1: a counterexample always has an
+                      initial state
+     :states          the global-state maps in order (recife's [idx state] pairs,
+                      index dropped), with `:recife/metadata` REMOVED when :steps
+                      is present, so they compare `=` with the model's states
+   When recife establishes it (absent otherwise, never guessed):
+     :property    the violated invariant (:safety) or action property
+                  (:action-property): recife's trace-info :violation :name, the
+                  fully qualified keyword of the recife component
+                  (`<ns>/<def name>`). Absent for :deadlock (no property was
+                  refuted) and :liveness (TLC does not name the property).
+     :properties  :liveness only: the names of the temporal properties recife's
+                  re-check marks violated (recife [:experimental
+                  :violated-temporal-properties], which the fork CALLS
+                  EXPERIMENTAL: TLC does not report it, recife re-evaluates the
+                  trace in Clojure). Present only for a back-to-state lasso in
+                  run-local mode (the fork re-checks nothing else); #{} means the
+                  re-check attributed the violation to no property.
+     :steps       one Step per transition: (count steps) = (count states) - 1.
+                  For a lasso (:loop-to present) the same holds: the transition
+                  from the last state back to :loop-to is NOT included, because
+                  recife drops TLC's back-to-state record from the trace (a
+                  stuttering lasso closes with a stutter, which is no move).
+                  Absent when the trace cannot be lifted faithfully (a successor
+                  without a :context, or an initial state with metadata); the
+                  states are then as recife gave them.
+     :loop-to     :liveness only: the 0-based index into :states of the state the
+                  behaviour returns to forever. A back-to-state lasso loops from
+                  the last state to it; a stuttering trace stutters on its last
+                  state, so :loop-to is (dec :length)."
   [:map {:closed true}
    [:violation-type violation-types]
    [:length [:int {:min 1}]]
-   [:states [:sequential {:gen/min 1 :gen/max 4} GlobalState]]])
+   [:states [:sequential {:gen/min 1 :gen/max 4} GlobalState]]
+   [:property {:optional true} :qualified-keyword]
+   [:properties {:optional true} [:set {:gen/max 2} :qualified-keyword]]
+   [:steps {:optional true} [:sequential {:gen/max 3} Step]]
+   [:loop-to {:optional true} [:int {:min 0}]]])
+
+(def ^:private state-count [:int {:min 0}])
+
+(def ^:private TraceInfo
+  "recife's raw :trace-info map, kept verbatim for diagnosis. Everything a
+   consumer needs from it is lifted into CounterexampleTrace."
+  [:map-of {:gen/max 2} :keyword [:any scalar]])
+
+(def OkDetails
+  "Details of a clean run. The state counts are TLC's distinct and generated
+   states, present when recife reports them."
+  [:map
+   [:distinct-states {:optional true} state-count]
+   [:generated-states {:optional true} state-count]
+   [:spec-path {:optional true} :string]])
+
+(def FailDetails
+  "Details of a refuted run: the normalized counterexample, recife's raw
+   trace-info, and the state counts when recife reports them."
+  [:map
+   [:counterexample CounterexampleTrace]
+   [:trace-info TraceInfo]
+   [:distinct-states {:optional true} state-count]
+   [:generated-states {:optional true} state-count]
+   [:spec-path {:optional true} :string]])
+
+(def SkipDetails
+  "Details of an indeterminate run: why (see `skip-reasons`), recife's message
+   or trace-info when it gave one, and the state counts when recife reports
+   them (a TLC error before exploring reports none)."
+  [:map
+   [:reason skip-reasons]
+   [:message {:optional true} [:maybe :string]]
+   [:trace-info {:optional true} TraceInfo]
+   [:distinct-states {:optional true} state-count]
+   [:generated-states {:optional true} state-count]
+   [:spec-path {:optional true} :string]])
 
 (def ModelCheckResult
-  "The single normalized output of the adapter."
-  [:map {:closed true}
-   [:status statuses]
-   [:details :map]])
+  "The single normalized output of the adapter: {:status s :details d}, the
+   details schema chosen by the status, so a :fail always carries a
+   counterexample and a :skip always carries a reason."
+  [:multi {:dispatch :status}
+   [:ok   [:map {:closed true} [:status [:= :ok]]   [:details OkDetails]]]
+   [:fail [:map {:closed true} [:status [:= :fail]] [:details FailDetails]]]
+   [:skip [:map {:closed true} [:status [:= :skip]] [:details SkipDetails]]]])
 
 ;; ---------------------------------------------------------------------------
 ;; Registry contribution (DIP seam)
