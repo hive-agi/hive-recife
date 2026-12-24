@@ -1,9 +1,9 @@
 {:paths ["src"]
  :deps
- {org.clojure/clojure {:mvn/version "1.12.6"}
+ {org.clojure/clojure {:mvn/version "1.12.8"}
 
   ;; malli — the schema engine backing the value objects + m/=> contracts.
-  metosin/malli {:mvn/version "0.20.3"}
+  metosin/malli {:mvn/version "0.20.4"}
 
   ;; hive-spi.schema.registry — the schema registry the ModelCheckResult / ModelSpec
   ;; value objects register into.
